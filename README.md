@@ -76,6 +76,13 @@ verify-print slice part.stl \
   --machine  "$B/machine/Bambu Lab P1S 0.4 nozzle.json" \
   --min-speed 5.0 --max-hours 24
 
+# Two slicers (or two profiles) should agree: slice the same part with both and
+# get every difference as a fingerprint — metric, size, and the settings behind it.
+# --attribute re-slices to measure how much of the gap each settings group explains.
+verify-print slice part.stl --filament ... --process ... --machine ... --diff --attribute    # Bambu vs Orca
+verify-print slice part.stl --filament ... --process A.json --machine ... --diff \
+  --b-slicer bambu --b-process B.json --attribute                                           # profile A vs B
+
 # A whole part folder: mesh check on every STL plus the parameter linter
 # (add --filament/--process/--machine to slice too)
 verify-print all my_part/
@@ -86,7 +93,7 @@ verify-print all my_part/ --json > after.json
 verify-print compare before.json after.json
 ```
 
-Exit codes: `0` pass · `1` fail · `2` usage error. Every subcommand accepts `--json`, and every report carries a `passed` boolean.
+Exit codes: `0` pass · `1` fail · `2` usage error · `3` skipped (`slice --diff` could not slice one leg — never a pass). Every subcommand accepts `--json`, and every report carries a `passed` boolean.
 
 ## What each check does
 
@@ -95,6 +102,8 @@ Exit codes: `0` pass · `1` fail · `2` usage error. Every subcommand accepts `-
 **Mesh repair (PyMeshLab, optional).** Self-intersections, non-manifold edges and vertices, duplicate faces, open holes; `--repair` writes a repaired STL and re-validates it.
 
 **Slicer simulation.** Runs the Bambu Studio or OrcaSlicer CLI and reads the real numbers: print time, grams, metres, layers, and the *effective* `filament_max_volumetric_speed` after profile inheritance. Optional gates: `--max-hours`, `--max-grams`, `--min-speed`. Accepts several STLs or a folder.
+
+**Slicer diff (`slice --diff`).** One slicer is the oracle for the other. Each model is sliced by two *legs* (slicer + filament/process/machine) with auto-orient off on both, and every difference comes out as a fingerprint: totals (time, grams, metres, layers, max Z — the only rows that set the verdict), per-feature time from the slicer's own `result.json`, the effective acceleration, speed and path length per feature measured from the g-code, and the post-inheritance settings that differ. `--attribute` re-slices leg A with leg B's values one settings group at a time (accelerations, speeds, cooling, walls and infill…), then all together; what is left after that is the part of the gap no setting explains. Thresholds: time warn ≥ 10 % / fail ≥ 25 %, grams warn ≥ 3 % / fail ≥ 8 %, any layer difference warns. The data behind them is in [docs/slicer-diff.md](docs/slicer-diff.md).
 
 **3MF project gate.** Reads `project_settings.config` and `model_settings.config` and applies these rules:
 
@@ -144,6 +153,7 @@ export_features(
 - The project gate reads all plates; plain `slice` reads `plate_1` only.
 - Slicer time estimates are typically ±15–30 % off real prints; no printer calibration is applied.
 - Slicer binaries are looked up at macOS paths only.
+- `slice --diff`: the slicer-vs-slicer noise floor (same settings, Bambu vs Orca) is not measured yet, so the time thresholds come from single-setting mistakes and Bambu's own run-to-run noise. Attribution patches only keys present in leg A's process/filament JSON; machine-profile keys are listed, not tested, and a group that mixes both is patched partially — the all-settings residual shows it. On a 3MF project the CLI replaces the process and filament 1 only.
 - The parameter linter does not resolve dict aliasing (`p = CASE; p["x"]`); this is an `xfail` test on purpose.
 - `feature_color` works at CAD-authoring time only; it cannot re-colour an existing STL.
 

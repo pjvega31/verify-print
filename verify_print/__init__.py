@@ -7,12 +7,14 @@ Modules:
 - slicer_simulate: Bambu Studio + OrcaSlicer CLI wrappers with profile-aware
   print time / filament / volumetric-speed bottleneck detection
 - project_check: pre-print gate for 3MF projects
+- slicer_diff: two-leg differential slice (slicer vs slicer, profile vs profile)
+  with per-difference fingerprints and counterfactual attribution
 - iteration_compare: diff two JSON reports
 - mesh_repair: PyMeshLab self-intersection detection + repair (optional extra)
 - feature_color: CadQuery Assembly multi-color export (optional extra)
 """
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 from verify_print.iteration_compare import CompareReport, compare_reports
 from verify_print.mesh_info import MeshInfoReport, mesh_info

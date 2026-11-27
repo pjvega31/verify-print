@@ -5,6 +5,7 @@ Subcommands:
   params  <params.py> <code...>                — param hygiene (AST)
   repair  <stl>                                — PyMeshLab deep checks / repair
   slice   <stl> --filament/--process/--machine — headless slice + bottleneck gate (Bambu Studio CLI default; --slicer orca)
+          ... --diff [--b-slicer/--b-process/...] — slice with two legs (slicer+profiles), name every difference
   project <file.3mf> [--slice] — pre-print gate on a Bambu/Orca project: time-multiplier settings, what changed vs stock, per-plate time
   all     <directory>                          — orchestrate above
 
@@ -12,7 +13,7 @@ Global flag:
   --json                                       — emit machine-readable JSON
                                                  instead of human format
 
-Exit codes: 0 pass · 1 fail · 2 usage error.
+Exit codes: 0 pass · 1 fail · 2 usage error · 3 skipped (slice --diff could not run one leg).
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ import sys
 import zipfile
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, List
 
 from verify_print.iteration_compare import compare_reports
 from verify_print.mesh_info import mesh_info
@@ -33,6 +34,7 @@ from verify_print.mesh_integrity import (
 )
 from verify_print.param_linter import lint_params
 from verify_print.slicer_simulate import slice_stl
+from verify_print import slicer_diff
 from verify_print.project_check import check_project, report_to_dict
 from verify_print._safezip import MemberTooLarge
 
@@ -192,6 +194,9 @@ def _cmd_slice(args: argparse.Namespace) -> int:
             print(f"error: {msg}", file=sys.stderr)
         return 2
 
+    if args.diff:
+        return _cmd_slice_diff(args, stls)
+
     reports = []
     failures = 0
     for stl in stls:
@@ -227,6 +232,49 @@ def _cmd_slice(args: argparse.Namespace) -> int:
         else:
             print("ALL SLICES PASSED")
     return 0 if failures == 0 else 1
+
+
+def _cmd_slice_diff(args: argparse.Namespace, models: List[Path]) -> int:
+    """`slice --diff`: leg A = --slicer + profiles, leg B = --b-* (defaults: the
+    other slicer, same profiles). Exit 1 on any FAIL, else 3 if any model could not
+    be compared (SKIP is never a pass), else 0."""
+    other = "orca" if args.slicer == "bambu" else "bambu"
+    b_slicer = args.b_slicer or other
+    same = b_slicer == args.slicer
+    leg_a = slicer_diff.Leg(
+        args.a_label or ("A" if same else args.slicer), args.slicer, Path(args.filament),
+        Path(args.process), Path(args.machine))
+    leg_b = slicer_diff.Leg(
+        args.b_label or ("B" if same else b_slicer), b_slicer, Path(args.b_filament or args.filament),
+        Path(args.b_process or args.process), Path(args.b_machine or args.machine),
+        slicer_bin=args.b_bin)
+    if leg_a.slicer == leg_b.slicer and (leg_a.filament, leg_a.process, leg_a.machine) == (
+            leg_b.filament, leg_b.process, leg_b.machine) and not args.b_bin:
+        print("error: both legs are identical — give --b-slicer or a --b-* profile", file=sys.stderr)
+        return 2
+    reports = []
+    for m in models:
+        work = Path(args.output_dir) / f"{m.stem}_diff" if args.keep else None
+        reports.append(slicer_diff.diff_slice(
+            m.resolve(), leg_a, leg_b, workdir=work, orient=args.orient,
+            do_attribute=args.attribute, timeout_seconds=args.timeout, keep=args.keep))
+    verdicts = [r.verdict for r in reports]
+    if args.json:
+        print(json.dumps(_make_json_safe({
+            "diffs": [slicer_diff.report_to_dict(r) for r in reports],
+            "verdicts": verdicts,
+            "passed": all(r.passed for r in reports),
+        }), indent=2))
+    else:
+        for r in reports:
+            print(r.format())
+            print()
+        print("DIFF: " + ", ".join(f"{r.model}={r.verdict}" for r in reports))
+    if "FAIL" in verdicts:
+        return 1
+    if "SKIP" in verdicts:
+        return 3
+    return 0
 
 
 def _cmd_project(args: argparse.Namespace) -> int:
@@ -509,6 +557,27 @@ def main(argv: list[str] | None = None) -> int:
     p_slice.add_argument("--max-hours", type=float, default=None)
     p_slice.add_argument("--max-grams", type=float, default=None)
     p_slice.add_argument("--min-speed", type=float, default=None)
+    g_diff = p_slice.add_argument_group(
+        "differential check (--diff)",
+        "slice each model with two legs and report every difference as a fingerprint "
+        "(metric, settings behind it, size). Leg A = --slicer + --filament/--process/--machine; "
+        "leg B defaults to the OTHER slicer with the same profiles.")
+    g_diff.add_argument("--diff", action="store_true", help="run the two-leg differential check")
+    g_diff.add_argument("--b-slicer", choices=["orca", "bambu"], default=None)
+    g_diff.add_argument("--b-filament", default=None)
+    g_diff.add_argument("--b-process", default=None)
+    g_diff.add_argument("--b-machine", default=None)
+    g_diff.add_argument("--b-bin", default=None, help="override leg B slicer binary")
+    g_diff.add_argument("--a-label", default=None)
+    g_diff.add_argument("--b-label", default=None)
+    g_diff.add_argument("--attribute", action="store_true",
+                        help="re-slice leg A with leg B's values one settings group at a time "
+                             "to measure each group's share of the gap (+1 slice per group)")
+    g_diff.add_argument("--orient", action="store_true",
+                        help="let both slicers auto-orient (off by default: different "
+                             "orientations make the comparison meaningless)")
+    g_diff.add_argument("--keep", action="store_true",
+                        help="keep the sliced 3MFs under --output-dir/<model>_diff/")
     p_slice.set_defaults(func=_cmd_slice)
 
     p_project = subparsers.add_parser("project", parents=[parent],
