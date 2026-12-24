@@ -278,9 +278,10 @@ def _time_rules(s: Dict[str, Any], where: str = "") -> List[Finding]:
         out.append(Finding("R4", "WARN",
             f"{where}supports enabled{f' ({kind})' if kind else ''} — confirm the part needs them", True))
 
-    # R6 fuzzy skin
+    # R6 fuzzy skin. "disabled_fuzzy" is the slicers' own "Disabled" value (OrcaSlicer's
+    # default); "none" means off except where painted, which this file-level check cannot see.
     fz = s.get("fuzzy_skin")
-    if fz and str(fz).lower() not in ("none", "0", ""):
+    if fz and str(fz).lower() not in ("none", "disabled_fuzzy", "0", ""):
         out.append(Finding("R6", "INFO",
             f"{where}fuzzy_skin = {fz} (point {s.get('fuzzy_skin_point_distance')} mm, thickness "
             f"{s.get('fuzzy_skin_thickness')} mm) — +30-60% outer-wall time; keep if the look needs it", fz))

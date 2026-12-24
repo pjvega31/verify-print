@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1 — 2026-12-23
+
+### Fixed
+- `project`: R6 no longer reports fuzzy skin when the project has it set to `disabled_fuzzy`, the slicers' own "Disabled" value and OrcaSlicer's default. Before this, any project carrying that value got an info line about fuzzy skin it did not use. The verdict and exit code were never affected.
+
 ## 0.7.0 — 2026-11-27
 
 ### Added

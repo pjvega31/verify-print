@@ -170,6 +170,16 @@ def test_fuzzy_none_is_silent():
     assert not any(x.rule == "R6" for x in check_settings({**GOOD, "fuzzy_skin": "none"}))
 
 
+def test_fuzzy_disabled_value_is_silent():
+    """"disabled_fuzzy" is the "Disabled" entry in Bambu Studio and the OrcaSlicer default."""
+    assert not any(x.rule == "R6" for x in check_settings({**GOOD, "fuzzy_skin": "disabled_fuzzy"}))
+
+
+def test_fuzzy_real_modes_still_reported():
+    for mode in ("external", "hole", "all", "allwalls"):
+        assert any(x.rule == "R6" for x in check_settings({**GOOD, "fuzzy_skin": mode})), mode
+
+
 def test_r5_zero_acceleration_means_inherit():
     """Bambu stores 0 for per-feature accelerations that fall back to default — not a slowdown."""
     assert not any(x.rule == "R5" for x in check_settings({**GOOD, "inner_wall_acceleration": "0"}))
