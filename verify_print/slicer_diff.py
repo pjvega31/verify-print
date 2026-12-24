@@ -429,9 +429,15 @@ def run_leg(leg: Leg, model: Path, workdir: Path, *, orient: bool = False,
                         process_override=process_override, filament_override=filament_override)
     t0 = _time.time()
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_seconds, cwd=str(outdir))
+        # slicer_guard: disk / output-size / time brake around the slicer process
+        from verify_print import slicer_guard
+        proc = slicer_guard.run(cmd, label=f"verify_print/diff:{leg.label}", timeout=timeout_seconds,
+                                watch=[outdir], cwd=str(outdir))
     except subprocess.TimeoutExpired:
         res.error = f"slicer timed out after {timeout_seconds}s"
+        return res
+    except RuntimeError as e:   # SlicerGuardRefused / SlicerGuardKilled
+        res.error = str(e)
         return res
     res.wall_seconds = _time.time() - t0
     result_json: Dict[str, Any] = {}

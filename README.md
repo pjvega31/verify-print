@@ -54,6 +54,10 @@ verify-print project model.3mf
 # Same, plus a real slice of every plate (macOS + Bambu Studio): fail over 6 h, name the top-3 time sinks
 verify-print project model.3mf --printer "Bambu Lab P1S 0.4 nozzle" --slice --max-hours 6
 
+# A sliced file (.gcode.3mf) gets one more check: lettering and other details too thin
+# to print as solids, read from the g-code itself (R13). --no-details skips it.
+verify-print project plate_1.gcode.3mf
+
 # Is the mesh printable? (watertight, consistent normals, disconnected shells, bbox, volume)
 verify-print mesh part.stl
 
@@ -95,6 +99,14 @@ verify-print compare before.json after.json
 
 Exit codes: `0` pass · `1` fail · `2` usage error · `3` skipped (`slice --diff` could not slice one leg — never a pass). Every subcommand accepts `--json`, and every report carries a `passed` boolean.
 
+Every slice this tool starts runs under a brake that stops a runaway slicer before it fills the disk (see *Slicer brake* below). The same brake is installed as its own command for scripts that call the slicer directly:
+
+```bash
+slicer-guard --timeout 600 --watch out/ -- <your slicer command and its arguments>
+```
+
+`slicer-guard` returns the slicer's own exit code, or `97` refused to start (low disk) · `98` killed (output too big or disk too low) · `124` killed (time limit).
+
 ## What each check does
 
 **Mesh (trimesh).** Watertight, consistent normals, valid volume, disconnected shells, bounding box, volume and centre of mass (`info` adds build-volume fit and a mass estimate). `thickness` samples wall thickness by inward ray casting (use the P5 percentile on noisy meshes). `orientation` (experimental) compares the normal of the largest open boundary with the one you expect.
@@ -104,6 +116,8 @@ Exit codes: `0` pass · `1` fail · `2` usage error · `3` skipped (`slice --dif
 **Slicer simulation.** Runs the Bambu Studio or OrcaSlicer CLI and reads the real numbers: print time, grams, metres, layers, and the *effective* `filament_max_volumetric_speed` after profile inheritance. Optional gates: `--max-hours`, `--max-grams`, `--min-speed`. Accepts several STLs or a folder.
 
 **Slicer diff (`slice --diff`).** One slicer is the oracle for the other. Each model is sliced by two *legs* (slicer + filament/process/machine) with auto-orient off on both, and every difference comes out as a fingerprint: totals (time, grams, metres, layers, max Z — the only rows that set the verdict), per-feature time from the slicer's own `result.json`, the effective acceleration, speed and path length per feature measured from the g-code, and the post-inheritance settings that differ. `--attribute` re-slices leg A with leg B's values one settings group at a time (accelerations, speeds, cooling, walls and infill…), then all together; what is left after that is the part of the gap no setting explains. Thresholds: time warn ≥ 10 % / fail ≥ 25 %, grams warn ≥ 3 % / fail ≥ 8 %, any layer difference warns. The data behind them is in [docs/slicer-diff.md](docs/slicer-diff.md).
+
+**Slicer brake (`slicer_guard`).** A slicer CLI that gets stuck can write gigabytes before any time limit fires: this exists because one Bambu Studio process wrote 8.6 GB in 70 minutes and froze the machine. Every slicer call made by `slice`, `slice --diff` and `project --slice` now goes through it. It refuses to start with less than 10 GB free on the disk that holds your home folder, and while the slicer runs it kills it if it has written more than 1 GB, if free disk falls under 8 GB, or at the time limit. After a kill it deletes only the files that appeared or changed in the output folder during that run. A stopped slice is reported as a failed slice by `slice`, as a skipped leg by `slice --diff`, and as an R9 warning by `project --slice`. That warning does not change the verdict, so look for it when you rely on `--max-hours`. The limits are yours to move with `SLICER_GUARD_MIN_FREE_START_GB`, `SLICER_GUARD_MIN_FREE_RUN_GB` and `SLICER_GUARD_MAX_OUTPUT_MB`. Each run adds one line to a log: `~/Library/Logs/slicer-guard.log` on macOS, `~/.local/state/verify-print/slicer-guard.log` elsewhere; `SLICER_GUARD_LOG` sets another file, or `off`.
 
 **3MF project gate.** Reads `project_settings.config` and `model_settings.config` and applies these rules:
 
@@ -119,8 +133,11 @@ Exit codes: `0` pass · `1` fail · `2` usage error · `3` skipped (`slice --dif
 | R7 | Every key the project changed versus the stock profile | info |
 | R8 | Printer preset differs from `--printer` | warn |
 | R9 | With `--slice`: plate time over `--max-hours`, with the top-3 features eating the time | fail |
+| R13 | In a sliced file: a detail the slicer could only build as a single wall loop, with no inner wall and no infill | warn when it stands 1 mm or taller and is 30 % or more of that filament; info for a shallow inlay or a thin shell |
 
-R2, R3, R4 and R6 also run on per-object overrides, which a project-wide check would miss. Only a fail changes the exit code.
+R2, R3, R4 and R6 also run on per-object overrides, which a project-wide check would miss. Only a fail changes the exit code. R10–R12 are numbers used by checks that are not released yet.
+
+What R13 is for: a feature thinner than two wall loops still slices without a warning. The slicer lays one outer-wall loop round it, drops a gap-fill thread in the middle, and the plate preview looks like the model. Printed, it is a loose loop of filament. It came from a two-colour part whose lettering, modelled 1.1 mm deep, passed every settings rule and came off the part as threads. R13 reads the g-code stored in a sliced file, groups each filament's extrusions on each layer into islands, and reports the islands that hold nothing but outer wall and gap fill. It takes about a second per MB of g-code (`--no-details` skips it); g-code over 64 MB, or g-code it cannot parse, is reported as not checked. It warns on the file from that failed print. On 138 other sliced files sampled from our own shop it warned on 2 (not checked against the printed parts), gave only an info line on 83, and said nothing on 53: expect the info line often, and look at the part when it warns.
 
 Why R1 asks where the number came from: stock profiles for 0.2 mm nozzles and flexible filaments legitimately run at 0.5–4 mm³/s, so a fixed threshold would block normal prints. The floors come from the stock Bambu Studio 2.8 filament profiles, where the 10th percentile is 6 mm³/s at 0.4 mm and 0.5 mm³/s at 0.2 mm.
 
@@ -154,6 +171,8 @@ export_features(
 - Slicer time estimates are typically ±15–30 % off real prints; no printer calibration is applied.
 - Slicer binaries are looked up at macOS paths only.
 - `slice --diff`: the slicer-vs-slicer noise floor (same settings, Bambu vs Orca) is not measured yet, so the time thresholds come from single-setting mistakes and Bambu's own run-to-run noise. Attribution patches only keys present in leg A's process/filament JSON; machine-profile keys are listed, not tested, and a group that mixes both is patched partially — the all-settings residual shows it. On a 3MF project the CLI replaces the process and filament 1 only.
+- R13 only runs on a file that carries sliced g-code (a `.gcode.3mf` exported from the slicer). A project saved without slicing has nothing to read, and the output of `--slice` is not fed to it yet. It relies on the feature labels Bambu Studio and OrcaSlicer write into their g-code. It cannot see stringing, ooze or a bad spool: it answers only whether the slicer built a detail out of more than one loop.
+- The slicer brake checks free space on the disk that holds the home folder, even if the output goes to another disk. Bytes written by the slicer process are measured on macOS only; elsewhere the brake sees only the growth of the output folder.
 - The parameter linter does not resolve dict aliasing (`p = CASE; p["x"]`); this is an `xfail` test on purpose.
 - `feature_color` works at CAD-authoring time only; it cannot re-colour an existing STL.
 

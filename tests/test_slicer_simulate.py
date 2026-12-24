@@ -155,3 +155,33 @@ def test_build_slicer_cmd_orca_has_no_bambu_flags(tmp_path: Path):
         tmp_path / "sd", timeout_seconds=300,
     )
     assert "--skip-useless-pick" not in cmd and "--mstpp" not in cmd
+
+
+def test_slicer_gets_absolute_paths_when_given_relative_ones(tmp_path, monkeypatch):
+    """The slicer runs inside the output folder, so a relative --output-dir (the CLI default)
+    or a relative model path would point at the wrong place and the export would fail."""
+    from pathlib import Path
+
+    from verify_print import slicer_guard
+    from verify_print.slicer_simulate import slice_stl
+
+    real_run = slicer_guard.run
+    monkeypatch.setattr(slicer_guard, "run",
+                        lambda cmd, **kw: real_run(cmd, free_fn=lambda: 100 * 1024 ** 3, **kw))
+    monkeypatch.setenv("SLICER_GUARD_LOG", "off")
+    monkeypatch.chdir(tmp_path)
+    fake = tmp_path / "BambuStudio"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do echo "$a"; done > args.txt\n')
+    fake.chmod(0o755)
+    (tmp_path / "cube.stl").write_text("solid c\nendsolid c\n")
+    (tmp_path / "p.json").write_text("{}")
+
+    slice_stl("cube.stl", slicer="bambu", filament_profile="p.json", process_profile="p.json",
+              machine_profile="p.json", output_dir="out", slicer_bin=str(fake))
+
+    args = (tmp_path / "out" / "args.txt").read_text().splitlines()
+    paths = [p for a in args for p in a.split(";")
+             if p.endswith((".stl", ".json", ".3mf", "_slicedata"))]
+    assert len(paths) >= 5, args
+    assert all(Path(p).is_absolute() for p in paths), paths
+    assert str((tmp_path / "cube.stl").resolve()) in paths

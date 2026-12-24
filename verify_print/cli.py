@@ -292,6 +292,7 @@ def _cmd_project(args: argparse.Namespace) -> int:
             max_hours=args.max_hours,
             min_speed=args.min_speed,
             timeout_seconds=args.timeout,
+            details=not args.no_details,
         )
     except (zipfile.BadZipFile, MemberTooLarge, ValueError) as e:
         msg = f"cannot read 3MF {threemf}: {e}"
@@ -592,6 +593,9 @@ def main(argv: list[str] | None = None) -> int:
                            help="volumetric-speed floor in mm^3/s for custom or changed filament profiles "
                                 "(default: 5.0 at a 0.4 mm nozzle and larger, 0.5 at 0.2 mm)")
     p_project.add_argument("--timeout", type=int, default=900)
+    p_project.add_argument("--no-details", action="store_true",
+                           help="skip R13 (reading the sliced g-code for details that print as a "
+                                "single loop); it takes about a second per MB of g-code")
     p_project.set_defaults(func=_cmd_project)
 
     p_all = subparsers.add_parser("all", parents=[parent], help="Run all checks on a directory")

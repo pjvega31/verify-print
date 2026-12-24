@@ -22,9 +22,18 @@ Rules (severity: FAIL blocks, WARN needs a look, INFO is just so you know):
   R7  different_settings_to_system                  INFO  (everything the project changed)
   R8  printer preset != expected                    WARN  (wrong nozzle / machine)
   R9  --slice: plate time > --max-hours             FAIL
+  R13 detail that slices as a single loop           WARN  (a filament whose islands hold no inner wall
+      (needs the sliced g-code inside the 3MF)             and no infill over 1 mm of height or more: it
+                                                          prints as threads; INFO for a shallow inlay
+                                                          or a thin shell)
+
+R10-R12 are numbers used by checks that are not released yet.
 
 Verified on Deco_Pumpkin_0.20.3mf (2026-09-14): fuzzy skin = 94 min of a
 229 min plate; nothing else out of range -> 3h49m accepted as-is.
+
+R13 comes from a two-colour part whose lettering, modelled 1.1 mm deep, passed every
+settings rule and printed as loose threads. See detail_check.py.
 """
 from __future__ import annotations
 
@@ -36,7 +45,9 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
-from verify_print._safezip import read_member
+from verify_print import slicer_guard
+from verify_print._safezip import MemberTooLarge, read_member
+from verify_print.detail_check import check_details
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -56,6 +67,12 @@ MIN_LAYER_HEIGHT = 0.16         # mm
 MAX_INFILL_PCT = 30.0           # %
 MAX_WALL_LOOPS = 4
 MIN_ACCELERATION = 2000.0       # mm/s^2 (BBL stock is 6000-10000)
+MIN_THREAD_LAYERS = 3           # a detail must be thread-only on this many layers to be reported
+MIN_THREAD_SHARE = 0.30         # ...and carry this share of its filament's extrusion to be a WARN
+MIN_THREAD_HEIGHT = 1.0         # mm; ...and stand this tall. Shallower, a one-loop detail is a flat
+                                # inlay resting in a pocket, not a thread
+MAX_DETAIL_GCODE_BYTES = 64 * 1024 * 1024    # larger plate g-code is reported as not checked
+                                             # (the check reads about 1 MB of g-code per second)
 
 # Per-object overrides in model_settings.config that the time rules understand.
 OVERRIDE_KEYS = ("layer_height", "sparse_infill_density", "wall_loops", "enable_support",
@@ -79,6 +96,8 @@ class PlateInfo:
     print_time_seconds: Optional[int] = None
     filament_grams: Optional[float] = None
     top_features: List[Dict[str, float]] = field(default_factory=list)
+    thin_details: List[Dict[str, Any]] = field(default_factory=list)  # detail_check, per filament
+    detail_skipped: Optional[str] = None   # why the plate's g-code was not read for R13, if it was not
 
 
 @dataclass
@@ -193,8 +212,42 @@ def _as_list(v: Any) -> List[str]:
     return [str(x) for x in v] if isinstance(v, list) else [str(v)]
 
 
-def read_project(threemf: Path) -> Dict[str, Any]:
+def _read_plate_details(zf: zipfile.ZipFile, names: set, plate: PlateInfo) -> None:
+    """Run detail_check on the plate's sliced g-code, when the 3MF carries it.
+
+    A project saved without slicing has no g-code: nothing to read, nothing reported.
+    G-code that is too large or cannot be parsed is recorded in `detail_skipped`, so the
+    report can say the check did not run instead of looking like a pass.
+    """
+    member = f"Metadata/plate_{plate.index}.gcode"
+    if member not in names:
+        return
+    try:
+        raw = read_member(zf, member, limit=MAX_DETAIL_GCODE_BYTES)
+    except MemberTooLarge:
+        plate.detail_skipped = f"its g-code is over {MAX_DETAIL_GCODE_BYTES // (1024 * 1024)} MB"
+        return
+    text = raw.decode("utf8", "ignore")
+    del raw
+    try:
+        details = check_details(text)
+    except (ValueError, IndexError, OverflowError) as e:
+        plate.detail_skipped = f"its g-code could not be parsed ({e})"
+        return
+    plate.thin_details = [
+        {"filament": d.filament, "islands": d.islands, "thread_islands": d.thread_islands,
+         "thread_layers": d.thread_layers, "z_range": list(d.z_range), "share": round(d.share, 3),
+         "overhang_mm": d.overhang_mm, "approx_thickness_mm": d.approx_thickness_mm,
+         "thin_wall_islands": d.thin_wall_islands, "thin_wall_layers": d.thin_wall_layers,
+         "thin_wall_thickness_mm": d.thin_wall_thickness_mm}
+        for d in details]
+
+
+def read_project(threemf: Path, *, details: bool = True) -> Dict[str, Any]:
     """Parse the two config members of a Bambu Studio / Orca 3MF.
+
+    With `details` (the default), also read each plate's sliced g-code, when the file
+    carries it, for the fine-detail check (R13).
 
     Returns a dict with:
       settings              project_settings.config as a dict ({} when the member is absent)
@@ -247,6 +300,8 @@ def read_project(threemf: Path) -> Dict[str, Any]:
                         if o not in placed:
                             placed.append(o)
                 plates.append(PlateInfo(index=idx, objects=objs, extruders=exts))
+        for p in (plates if details else []):
+            _read_plate_details(zf, names, p)
     return {"settings": settings, "has_settings": has_settings, "plates": plates,
             "objects": placed, "model_settings_error": model_settings_error}
 
@@ -376,6 +431,36 @@ def check_settings(s: Dict[str, Any], expected_printer: Optional[str] = None, *,
     return out
 
 
+def _detail_rule(s: Dict[str, Any], plates: List[PlateInfo]) -> List[Finding]:
+    """R13 — a detail the slicer could only build as one loop: it prints as threads."""
+    out: List[Finding] = []
+    need = ((_num(s.get("outer_wall_line_width")) or 0.42) * 2
+            + (_num(s.get("inner_wall_line_width")) or 0.45) * 2)
+    for p in plates:
+        if p.detail_skipped:
+            out.append(Finding("R13", "INFO",
+                f"plate {p.index}: fine details were not checked — {p.detail_skipped}"))
+        for d in p.thin_details:
+            if d.get("thin_wall_layers", 0) >= MIN_THREAD_LAYERS:
+                out.append(Finding("R13", "INFO",
+                    f"plate {p.index}, filament {d['filament']}: thin walls on {d['thin_wall_layers']} layers, about "
+                    f"{d['thin_wall_thickness_mm']:g} mm: one loop on each face and gap fill between. Fine for a shell; "
+                    f"a wall with two loops per face needs {need:.1f} mm", d["thin_wall_thickness_mm"]))
+            if d["thread_layers"] < MIN_THREAD_LAYERS or not d["thread_islands"]:
+                continue
+            over = f", {d['overhang_mm']:g} mm of it over air" if d["overhang_mm"] else ""
+            msg = (f"plate {p.index}, filament {d['filament']}: {d['thread_islands']} of {d['islands']} islands "
+                   f"on z {d['z_range'][0]:g}-{d['z_range'][1]:g} mm ({d['thread_layers']} layers) are a single "
+                   f"wall loop with no inner wall and no infill{over} — about {d['approx_thickness_mm']:g} mm "
+                   f"thick; a solid detail needs {need:.1f} mm or more in its thinnest direction")
+            tall = d["z_range"][1] - d["z_range"][0] >= MIN_THREAD_HEIGHT
+            sev = "WARN" if d["share"] >= MIN_THREAD_SHARE and tall else "INFO"
+            if sev == "WARN":
+                msg += f". {100 * d['share']:.0f}% of this filament prints that way: it will come out as threads"
+            out.append(Finding("R13", sev, msg, d["share"]))
+    return out
+
+
 # ---------- optional slice via Bambu CLI ----------
 
 def slice_project(threemf: Path, *, slicer_bin: str = DEFAULT_BAMBU_BIN,
@@ -388,7 +473,9 @@ def slice_project(threemf: Path, *, slicer_bin: str = DEFAULT_BAMBU_BIN,
     cmd = [slicer_bin, "--slice", "0", "--mstpp", str(max(30, timeout_seconds - 30)),
            "--skip-useless-pick", "--export-3mf", str(out_3mf), str(threemf)]
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_seconds, cwd=str(work))
+        # slicer_guard: disk / output-size / time brake around the slicer process
+        res = slicer_guard.run(cmd, label="verify_print/project", timeout=timeout_seconds,
+                               watch=[work], cwd=str(work))
         result_json: Dict[str, Any] = {}
         try:
             result_json = json.loads((work / "result.json").read_text())
@@ -433,9 +520,10 @@ def slice_project(threemf: Path, *, slicer_bin: str = DEFAULT_BAMBU_BIN,
 def check_project(threemf: Path | str, *, expected_printer: Optional[str] = None,
                   do_slice: bool = False, max_hours: Optional[float] = None,
                   min_speed: Optional[float] = None,
-                  slicer_bin: str = DEFAULT_BAMBU_BIN, timeout_seconds: int = 900) -> ProjectReport:
+                  slicer_bin: str = DEFAULT_BAMBU_BIN, timeout_seconds: int = 900,
+                  details: bool = True) -> ProjectReport:
     threemf = Path(threemf)
-    data = read_project(threemf)
+    data = read_project(threemf, details=details)
     s = data["settings"]
     plates: List[PlateInfo] = data["plates"]
     placed: List[Dict[str, Any]] = data["objects"]
@@ -456,6 +544,7 @@ def check_project(threemf: Path | str, *, expected_printer: Optional[str] = None
     for o in placed:
         if o["overrides"]:
             findings += _time_rules(o["overrides"], where=f"object '{o['name']}' overrides: ")
+    findings += _detail_rule(s, plates)
 
     if do_slice:
         try:

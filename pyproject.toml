@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "verify-print"
-version = "0.7.1"
+version = "0.8.0"
 description = "Catch CAD, mesh and slicer-profile bugs before you waste filament"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -38,6 +38,7 @@ Issues = "https://github.com/pjvega31/verify-print/issues"
 
 [project.scripts]
 verify-print = "verify_print.cli:main"
+slicer-guard = "verify_print.slicer_guard:main"
 
 [tool.setuptools.packages.find]
 include = ["verify_print*"]

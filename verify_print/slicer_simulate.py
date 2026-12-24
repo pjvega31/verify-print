@@ -18,6 +18,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 
+from verify_print import slicer_guard
 from verify_print._safezip import MemberTooLarge, read_head_tail, read_member
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -384,7 +385,10 @@ def slice_stl(
     filament_profile = Path(filament_profile)
     process_profile = Path(process_profile)
     machine_profile = Path(machine_profile)
-    output_dir = Path(output_dir)
+    # The slicer runs with cwd=output_dir, so every path it is handed must be absolute.
+    # A relative --output-dir (the CLI default) or a relative model path would otherwise
+    # be resolved against that folder and the slicer would exit with an export error.
+    output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if slicer not in ("orca", "bambu"):
@@ -425,21 +429,37 @@ def slice_stl(
     slicedata_dir = output_dir / f"{stl_path.stem}_slicedata"
 
     cmd = build_slicer_cmd(
-        slicer, slicer_bin, stl_path, filament_profile, process_profile,
-        machine_profile, output_3mf, slicedata_dir, timeout_seconds,
+        slicer, slicer_bin, stl_path.resolve(), filament_profile.resolve(), process_profile.resolve(),
+        machine_profile.resolve(), output_3mf, slicedata_dir, timeout_seconds,
     )
 
     try:
-        result = subprocess.run(
+        # slicer_guard: disk / output-size / time brake around the slicer process
+        result = slicer_guard.run(
             cmd,
-            capture_output=True,
-            text=True,
+            label="verify_print/slice",
             timeout=timeout_seconds,
+            watch=[output_dir],   # 3MF + slicedata + result.json all land here
             cwd=str(output_dir),  # result.json lands next to the 3MF
         )
         success = result.returncode == 0
         stdout = result.stdout
         stderr = result.stderr
+    except (slicer_guard.SlicerGuardRefused, slicer_guard.SlicerGuardKilled) as e:
+        return SliceReport(
+            file=str(stl_path),
+            slicer=slicer,
+            success=False,
+            print_time_seconds=None,
+            print_time_human="",
+            filament_grams=None,
+            filament_meters=None,
+            layer_count=None,
+            max_volumetric_speed=None,
+            bbox_mm=None,
+            issues=[str(e)],
+            raw_stdout_tail=(e.result.stdout or "")[-2000:],
+        )
     except subprocess.TimeoutExpired as e:
         return SliceReport(
             file=str(stl_path),

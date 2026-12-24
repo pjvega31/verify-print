@@ -7,6 +7,8 @@ Modules:
 - slicer_simulate: Bambu Studio + OrcaSlicer CLI wrappers with profile-aware
   print time / filament / volumetric-speed bottleneck detection
 - project_check: pre-print gate for 3MF projects
+- detail_check: reads sliced g-code for details that print as a single loop (rule R13)
+- slicer_guard: disk / output-size / time brake around every slicer CLI call
 - slicer_diff: two-leg differential slice (slicer vs slicer, profile vs profile)
   with per-difference fingerprints and counterfactual attribution
 - iteration_compare: diff two JSON reports
@@ -14,7 +16,7 @@ Modules:
 - feature_color: CadQuery Assembly multi-color export (optional extra)
 """
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 
 from verify_print.iteration_compare import CompareReport, compare_reports
 from verify_print.mesh_info import MeshInfoReport, mesh_info

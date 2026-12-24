@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0 — 2026-12-23
+
+### Added
+- Slicer brake (`verify_print.slicer_guard`, also installed as the `slicer-guard` command). Every slicer call made by `slice`, `slice --diff` and `project --slice` now runs under it: it refuses to start with less than 10 GB of free disk, and kills the slicer if it writes more than 1 GB, if free disk falls under 8 GB, or at the time limit. After a kill it deletes only what that run wrote. The limits can be moved with `SLICER_GUARD_MIN_FREE_START_GB`, `SLICER_GUARD_MIN_FREE_RUN_GB` and `SLICER_GUARD_MAX_OUTPUT_MB`; `SLICER_GUARD_LOG` sets the log file or turns it off.
+- `project`: rule R13, for sliced files (`.gcode.3mf`). It reads the plate g-code and reports details the slicer could only build as a single wall loop, which print as loose threads. `--no-details` skips it. G-code over 64 MB, or g-code that cannot be parsed, is reported as not checked.
+- `verify_print.detail_check`: the g-code reader behind R13, usable on its own (`check_details(gcode_text)`).
+
+### Fixed
+- `slice`: with a relative `--output-dir` (the default, `./verify_print_slicedata`) or a relative model path, the slicer was handed paths relative to the wrong folder and exited with code 243. All paths given to the slicer are now absolute.
+
+### Notes
+- A slice stopped by the brake is a failed slice (`slice`), a skipped leg (`slice --diff`, exit 3) or an R9 warning (`project --slice`). As before, an R9 warning does not change the verdict of `project`.
+- R13 costs about one second per MB of g-code.
+
 ## 0.7.1 — 2026-12-23
 
 ### Fixed
